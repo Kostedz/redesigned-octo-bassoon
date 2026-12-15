@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>3D Rail Shooter</title>
+  <style>
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #050817;
+    }
+
+    canvas { display: block; }
+
+    button {
+      margin-top: 6px;
+      padding: 7px 10px;
+      cursor: pointer;
+    }
+
+    #menu,
+    #gameOver {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      display: grid;
+      place-items: center;
+      background: rgba(5, 8, 23, 0.82);
+      color: white;
+      text-align: center;
+      font: 16px/1.5 system-ui, sans-serif;
+    }
+
+    #gameOver {
+      display: none;
+      z-index: 11;
+    }
+
+    #menuContent,
+    #gameOverContent {
+      padding: 28px;
+      border: 1px solid #35d9ff;
+      border-radius: 12px;
+      background: rgba(10, 20, 48, 0.92);
+      box-shadow: 0 0 28px rgba(53, 217, 255, 0.2);
+    }
+
+    #menu h1,
+    #gameOver h1 {
+      margin: 0 0 8px;
+      color: #35d9ff;
+    }
+
+    #gameOver h1 {
+      color: #ff5c76;
+    }
+
+    #menuStatus {
+      color: #a9d9ff;
+    }
+
+    #menu button,
+    #gameOver button {
+      margin: 8px 4px 0;
+      padding: 10px 18px;
+      font: inherit;
+    }
+  </style>
+</head>
+<body>
+  <div id="menu">
+    <div id="menuContent">
+      <h1>3D Rail Shooter</h1>
+      <p>Aim by tilting the gyro<br>Fire with the controller button</p>
+      <p id="menuStatus">Gyro: Not connected</p>
+      <button id="connectGyroMenu">Connect gyro</button>
+      <button id="startGame">Start Game</button>
+    </div>
+  </div>
+
+  <div id="gameOver">
+    <div id="gameOverContent">
+      <h1>Game Over</h1>
+      <p>Final score: <span id="finalScore">0</span></p>
+      <button id="playAgain">Play Again</button>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from
+      "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js";
+
+    const SERVICE_UUID =
+      "4fafc201-1fb5-459e-8fcc-c5c9c331914b";
+    const CHARACTERISTIC_UUID =
+      "beb5483e-36e1-4688-b7f5-ea07361b26a8";
+    const SCORE_CHARACTERISTIC_UUID =
+      "cba1d466-344c-4be3-ab3f-189f80dd7518";
+    const HEALTH_CHARACTERISTIC_UUID =
+      "b4c5d6e7-1234-4abc-8def-0123456789ab";
+
+    const MAX_HEALTH = 4;
+    const INVULNERABILITY_SECONDS = 1.5;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x050817);
+    scene.fog = new THREE.Fog(0x050817, 18, 65);
+
+    const camera = new THREE.PerspectiveCamera(
+      60, innerWidth / innerHeight, 0.1, 100
+    );
+    camera.position.set(0, 0, 8);
+    camera.lookAt(0, 0, -10);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    document.body.appendChild(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight(0x9ecbff, 0x17203d, 2));
+
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2);
+    keyLight.position.set(-3, 5, 6);
+    scene.add(keyLight);
+
+    // Ship points forward, toward -Z.
+    const ship = new THREE.Group();
+
+    const shipMaterial = new THREE.MeshStandardMaterial({
+      color: 0x35d9ff,
+      emissive: 0x06394a,
+      roughness: 0.35,
+      metalness: 0.25
+    });
+
+    const wingMaterial = new THREE.MeshStandardMaterial({
+      color: 0x2364d8,
+      roughness: 0.4,
+      metalness: 0.2
+    });
+
+    const shipMaterials = [shipMaterial, wingMaterial];
+    const originalMaterialColors = shipMaterials.map(material => ({
+      color: material.color.clone(),
+      emissive: material.emissive.clone()
+    }));
+
+    const body = new THREE.Mesh(
+      new THREE.ConeGeometry(0.42, 1.5, 5),
+      shipMaterial
+    );
+    body.rotation.x = -Math.PI / 2;
+    ship.add(body);
+
+    const wings = new THREE.Mesh(
+      new THREE.BoxGeometry(2.1, 0.12, 0.55),
+      wingMaterial
+    );
+    wings.position.z = 0.18;
+    ship.add(wings);
+
+    ship.position.set(0, 0, 3);
+    scene.add(ship);
+
+    // Star field.
+    const starPositions = [];
+    for (let i = 0; i < 600; i++) {
+      starPositions.push(
+        THREE.MathUtils.randFloatSpread(50),
+        THREE.MathUtils.randFloatSpread(30),
+        THREE.MathUtils.randFloat(-45, 8)
+      );
+    }
+
+    const starGeometry = new THREE.BufferGeometry();
+    starGeometry.setAttribute(
+      "position",
+      new THREE.Float32BufferAttribute(starPositions, 3)
+    );
+
+    const stars = new THREE.Points(
+      starGeometry,
+      new THREE.PointsMaterial({ color: 0xc6dcff, size: 0.09 })
+    );
+    scene.add(stars);
+
+    const enemyGeometry = new THREE.DodecahedronGeometry(0.65, 0);
+    const enemyMaterial = new THREE.MeshStandardMaterial({
+      color: 0xff514b,
+      emissive: 0x48100d,
+      flatShading: true
+    });
+
+    const shotGeometry = new THREE.SphereGeometry(0.12, 8, 6);
+    const shotMaterial = new THREE.MeshBasicMaterial({ color: 0xffed85 });
+
+    const enemies = [];
+    const shots = [];
+
+    let score = 0;
+    let health = MAX_HEALTH;
+    let aimX = 0;
+    let aimY = 0;
+    let targetAimX = 0;
+    let targetAimY = 0;
+    let spawnTimer = 0;
+    let previousBleFirePressed = false;
+    let gameStarted = false;
+    let gameOver = false;
+    let invulnerabilityTimer = 0;
+    let damageFlashTimer = 0;
+
+    let scoreCharacteristic = null;
+    let healthCharacteristic = null;
+    let lastSentScore = -1;
+    let lastSentHealth = -1;
+    let pendingScoreWrite = Promise.resolve();
+    let pendingHealthWrite = Promise.resolve();
+
+    function sendScoreToController(value = score) {
+      if (!scoreCharacteristic || value === lastSentScore) return;
+
+      const characteristic = scoreCharacteristic;
+      const encodedScore = new TextEncoder().encode(String(value));
+
+      // Queue writes so rapid score updates are sent in order.
+      pendingScoreWrite = pendingScoreWrite
+        .then(async () => {
+          if (characteristic !== scoreCharacteristic) return;
+
+          await characteristic.writeValue(encodedScore);
+          lastSentScore = value;
+        })
+        .catch(error => {
+          console.error("Could not send score to controller:", error);
+        });
+    }
+
+    function sendHealthToController(value = health) {
+      if (!healthCharacteristic || value === lastSentHealth) return;
+
+      const characteristic = healthCharacteristic;
+      const encodedHealth = new TextEncoder().encode(String(value));
+
+      // Queue writes so health updates are sent in order.
+      pendingHealthWrite = pendingHealthWrite
+        .then(async () => {
+          if (characteristic !== healthCharacteristic) return;
+
+          await characteristic.writeValue(encodedHealth);
+          lastSentHealth = value;
+        })
+        .catch(error => {
+          console.error("Could not send health to controller:", error);
+        });
+    }
+
+    function setAim(x, y) {
+      targetAimX = THREE.MathUtils.clamp(x, -1, 1);
+      targetAimY = THREE.MathUtils.clamp(y, -1, 1);
+    }
+
+    function setGyroStatus(message) {
+      document.querySelector("#menuStatus").textContent =
+        `Gyro: ${message}`;
+    }
+
+    function clearObjects(objects) {
+      for (const object of objects) {
+        scene.remove(object);
+      }
+      objects.length = 0;
+    }
+
+    function resetGame() {
+      clearObjects(enemies);
+      clearObjects(shots);
+
+      score = 0;
+      health = MAX_HEALTH;
+      spawnTimer = 0;
+      invulnerabilityTimer = 0;
+      damageFlashTimer = 0;
+      aimX = 0;
+      aimY = 0;
+      targetAimX = 0;
+      targetAimY = 0;
+      previousBleFirePressed = false;
+      gameOver = false;
+
+      ship.position.set(0, 0, 3);
+      ship.rotation.set(0, 0, 0);
+      ship.visible = true;
+
+      shipMaterials.forEach((material, index) => {
+        material.color.copy(originalMaterialColors[index].color);
+        material.emissive.copy(originalMaterialColors[index].emissive);
+      });
+
+      sendScoreToController(0);
+      sendHealthToController(health);
+
+      document.querySelector("#gameOver").style.display = "none";
+    }
+
+    function takeDamage() {
+      if (invulnerabilityTimer > 0 || gameOver) return;
+
+      health = Math.max(0, health - 1);
+      sendHealthToController(health);
+
+      invulnerabilityTimer = INVULNERABILITY_SECONDS;
+      damageFlashTimer = 0.35;
+
+      shipMaterials.forEach(material => {
+        material.color.set(0xff263d);
+        material.emissive.set(0xff1028);
+      });
+
+      if (health === 0) {
+        endGame();
+      }
+    }
+
+    function endGame() {
+      gameOver = true;
+      gameStarted = false;
+      ship.visible = true;
+
+      document.querySelector("#finalScore").textContent = score;
+      document.querySelector("#gameOver").style.display = "grid";
+
+      // Send the final score too, in case it has not yet reached the display.
+      sendScoreToController(score);
+    }
+
+    function startGame() {
+      resetGame();
+      gameStarted = true;
+      document.querySelector("#menu").style.display = "none";
+    }
+
+    document.querySelector("#startGame").addEventListener("click", startGame);
+    document.querySelector("#playAgain").addEventListener("click", startGame);
+
+    // Connect the gyro, score display, and health LEDs.
+    document.querySelector("#connectGyroMenu").addEventListener(
+      "click",
+      async () => {
+        if (!("bluetooth" in navigator)) {
+          setGyroStatus("Web Bluetooth isn't supported in this browser");
+          return;
+        }
+
+        try {
+          setGyroStatus("Choose GyroController…");
+
+          const device = await navigator.bluetooth.requestDevice({
+            filters: [{ services: [SERVICE_UUID] }]
+          });
+
+          device.addEventListener("gattserverdisconnected", () => {
+            scoreCharacteristic = null;
+            healthCharacteristic = null;
+            lastSentScore = -1;
+            lastSentHealth = -1;
+            setGyroStatus("Disconnected");
+            setAim(0, 0);
+            previousBleFirePressed = false;
+          });
+
+          const server = await device.gatt.connect();
+          const service = await server.getPrimaryService(SERVICE_UUID);
+
+          const characteristic =
+            await service.getCharacteristic(CHARACTERISTIC_UUID);
+
+          scoreCharacteristic =
+            await service.getCharacteristic(SCORE_CHARACTERISTIC_UUID);
+          lastSentScore = -1;
+
+          healthCharacteristic =
+            await service.getCharacteristic(HEALTH_CHARACTERISTIC_UUID);
+          lastSentHealth = -1;
+
+          await characteristic.startNotifications();
+
+          characteristic.addEventListener(
+            "characteristicvaluechanged",
+            event => {
+              const text = new TextDecoder()
+                .decode(event.target.value)
+                .trim();
+
+              // ESP32 sends: roll,pitch,firePressed
+              const [roll, pitch, fireValue] = text.split(",").map(Number);
+
+              if (!Number.isFinite(roll) || !Number.isFinite(pitch)) return;
+
+              // Pitch steers horizontally; roll steers vertically.
+              setAim(pitch / 30, roll / 20);
+
+              const firePressed = fireValue === 1;
+
+              // Fire once when the physical button changes from released
+              // to pressed.
+              if (firePressed && !previousBleFirePressed && gameStarted) {
+                fire();
+              }
+
+              previousBleFirePressed = firePressed;
+            }
+          );
+
+          setGyroStatus(`Connected: ${device.name || "gyro"}`);
+
+          // Send current values when the controller connects.
+          sendScoreToController(score);
+          sendHealthToController(health);
+        } catch (error) {
+          console.error("BLE connection failed:", error);
+          setGyroStatus(`Connection failed: ${error.message}`);
+        }
+      }
+    );
+
+    function spawnEnemy() {
+      const enemy = new THREE.Mesh(enemyGeometry, enemyMaterial);
+      enemy.position.set(
+        THREE.MathUtils.randFloat(-5, 5),
+        THREE.MathUtils.randFloat(-3.25, 3.25),
+        -35
+      );
+      enemy.userData.spin = THREE.MathUtils.randFloat(-2, 2);
+      scene.add(enemy);
+      enemies.push(enemy);
+    }
+
+    function fire() {
+      if (!gameStarted || gameOver) return;
+
+      const shot = new THREE.Mesh(shotGeometry, shotMaterial);
+      shot.position.copy(ship.position);
+      shot.position.z -= 0.8;
+      scene.add(shot);
+      shots.push(shot);
+    }
+
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const dt = Math.min(clock.getDelta(), 0.05);
+
+      // Show the scene behind the menu without advancing gameplay.
+      if (!gameStarted) {
+        renderer.render(scene, camera);
+        return;
+      }
+
+      // Apply the blink and red flash while invulnerable.
+      if (invulnerabilityTimer > 0) {
+        ship.visible =
+          Math.floor(invulnerabilityTimer * 12) % 2 === 0;
+
+        damageFlashTimer = Math.max(0, damageFlashTimer - dt);
+
+        if (damageFlashTimer === 0) {
+          shipMaterials.forEach((material, index) => {
+            material.color.copy(originalMaterialColors[index].color);
+            material.emissive.copy(originalMaterialColors[index].emissive);
+          });
+        }
+      } else {
+        ship.visible = true;
+      }
+
+      // Smooth incoming gyro values to reduce jitter.
+      aimX = THREE.MathUtils.damp(aimX, targetAimX, 8, dt);
+      aimY = THREE.MathUtils.damp(aimY, targetAimY, 8, dt);
+
+      const margin = 0.5;
+      const halfViewHeight =
+        Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) *
+        (camera.position.z - ship.position.z);
+
+      const maxY = Math.max(0, halfViewHeight - margin);
+      const maxX = Math.max(0, maxY * camera.aspect - margin);
+
+      const targetX = THREE.MathUtils.clamp(
+        aimX * maxX, -maxX, maxX
+      );
+      const targetY = THREE.MathUtils.clamp(
+        aimY * maxY, -maxY, maxY
+      );
+
+      ship.position.x = THREE.MathUtils.damp(
+        ship.position.x, targetX, 8, dt
+      );
+      ship.position.y = THREE.MathUtils.damp(
+        ship.position.y, targetY, 8, dt
+      );
+
+      ship.rotation.z = THREE.MathUtils.damp(
+        ship.rotation.z, -aimX * 0.18, 6, dt
+      );
+
+      // Move stars toward the camera to suggest forward movement.
+      const positions = stars.geometry.attributes.position;
+      for (let i = 0; i < positions.count; i++) {
+        let z = positions.getZ(i) + 18 * dt;
+        if (z > 8) z = -45;
+        positions.setZ(i, z);
+      }
+      positions.needsUpdate = true;
+
+      // Spawn enemies ahead.
+      spawnTimer -= dt;
+      if (spawnTimer <= 0) {
+        spawnEnemy();
+        spawnTimer = 0.4;
+      }
+
+      // Move shots forward.
+      for (let i = shots.length - 1; i >= 0; i--) {
+        const shot = shots[i];
+        shot.position.z -= 32 * dt;
+
+        if (shot.position.z < -45) {
+          scene.remove(shot);
+          shots.splice(i, 1);
+        }
+      }
+
+      // Move enemies toward the player and check for hits.
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const enemy = enemies[i];
+        enemy.position.z += 9 * dt;
+        enemy.rotation.x += enemy.userData.spin * dt;
+        enemy.rotation.y += 1.2 * dt;
+
+        let hit = false;
+
+        for (let j = shots.length - 1; j >= 0; j--) {
+          if (enemy.position.distanceTo(shots[j].position) < 0.85) {
+            scene.remove(shots[j]);
+            shots.splice(j, 1);
+            hit = true;
+            break;
+          }
+        }
+
+        if (hit) {
+          scene.remove(enemy);
+          enemies.splice(i, 1);
+
+          score++;
+          sendScoreToController(score);
+        } else if (enemy.position.distanceTo(ship.position) < 1.25) {
+          scene.remove(enemy);
+          enemies.splice(i, 1);
+          takeDamage();
+        } else if (enemy.position.z > 6) {
+          scene.remove(enemy);
+          enemies.splice(i, 1);
+        }
+
+        if (gameOver) break;
+      }
+
+      // Reduce invulnerability only after this frame's collision checks.
+      if (invulnerabilityTimer > 0) {
+        invulnerabilityTimer = Math.max(0, invulnerabilityTimer - dt);
+
+        if (invulnerabilityTimer === 0) {
+          ship.visible = true;
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    addEventListener("resize", () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    animate();
+  </script>
+</body>
+</html>
